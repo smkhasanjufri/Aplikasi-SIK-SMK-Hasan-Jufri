@@ -2,6 +2,7 @@ import { useRef, useState, type FormEvent } from 'react';
 import { Eye, EyeOff, ImagePlus, Lock, RotateCcw, ShieldCheck, UserPlus } from 'lucide-react';
 import type { PublicSchoolInfo, UserAccount } from '../types';
 import { apiRequest, fileToImageDataUrl, setAuthToken } from '../utils/api';
+import { DEFAULT_SCHOOL_LOGO, resolveLogoUrl } from '../utils/assets';
 
 interface LoginViewProps {
   schoolInfo: PublicSchoolInfo;
@@ -9,7 +10,7 @@ interface LoginViewProps {
   onAuthenticated: (user: UserAccount) => void;
 }
 
-const DEFAULT_LOGO = '/src/assets/images/school_emblem_default_1796615794308.jpg';
+const DEFAULT_LOGO = DEFAULT_SCHOOL_LOGO;
 
 export function LoginView({
   schoolInfo,
@@ -17,7 +18,7 @@ export function LoginView({
   onAuthenticated,
 }: LoginViewProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [logoPreview, setLogoPreview] = useState(schoolInfo.logoUrl || DEFAULT_LOGO);
+  const [logoPreview, setLogoPreview] = useState(resolveLogoUrl(schoolInfo.logoUrl));
   const [logoStatus, setLogoStatus] = useState<string | null>(null);
   const [logoError, setLogoError] = useState<string | null>(null);
   const [logoImgFailed, setLogoImgFailed] = useState(false);

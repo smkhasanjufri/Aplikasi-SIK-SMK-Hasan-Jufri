@@ -1,4 +1,9 @@
+import { handleLocalApiRequest } from './localBackend';
+
 let inMemoryToken: string | null = null;
+let useStandaloneBackend =
+  typeof window !== 'undefined' &&
+  (window.location.hostname.endsWith('.github.io') || window.location.hostname === 'github.io');
 
 export function setAuthToken(token: string | null): void {
   inMemoryToken = token;
@@ -11,6 +16,14 @@ export async function apiRequest<T>(
     body?: unknown;
   } = {},
 ): Promise<T> {
+  if (useStandaloneBackend) {
+    return handleLocalApiRequest<T>(url, {
+      method: options.method,
+      body: options.body,
+      token: inMemoryToken,
+    });
+  }
+
   const method = options.method ?? 'GET';
   const headers: Record<string, string> = {
     'X-Requested-With': 'XMLHttpRequest',
@@ -23,22 +36,49 @@ export async function apiRequest<T>(
     headers['Content-Type'] = 'application/json';
   }
 
-  const res = await fetch(url, {
-    method,
-    headers,
-    credentials: 'include',
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-  });
+  const normalizedUrl = url.startsWith('/api/') ? `.${url}` : url;
 
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    const message =
-      typeof (data as { error?: string }).error === 'string'
-        ? (data as { error: string }).error
-        : `Permintaan gagal (${res.status})`;
-    throw new Error(message);
+  try {
+    const res = await fetch(normalizedUrl, {
+      method,
+      headers,
+      credentials: 'include',
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    });
+
+    const contentType = res.headers.get('content-type') || '';
+    const isJson = contentType.includes('application/json');
+
+    // Static hosting (GitHub Pages / Netlify / SPA fallback) serves HTML or 404/405 for /api/*
+    if (!isJson && (res.status === 404 || res.status === 405 || res.status === 501 || res.ok)) {
+      useStandaloneBackend = true;
+      return handleLocalApiRequest<T>(url, {
+        method,
+        body: options.body,
+        token: inMemoryToken,
+      });
+    }
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const message =
+        typeof (data as { error?: string }).error === 'string'
+          ? (data as { error: string }).error
+          : `Permintaan gagal (${res.status})`;
+      throw new Error(message);
+    }
+    return data as T;
+  } catch (err) {
+    if (err instanceof TypeError) {
+      useStandaloneBackend = true;
+      return handleLocalApiRequest<T>(url, {
+        method,
+        body: options.body,
+        token: inMemoryToken,
+      });
+    }
+    throw err;
   }
-  return data as T;
 }
 
 export async function fileToImageDataUrl(

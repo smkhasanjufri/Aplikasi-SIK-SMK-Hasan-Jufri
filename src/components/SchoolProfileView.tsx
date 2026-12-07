@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import type { PermitLetter, SchoolProfile, Student, UserRole } from '../types';
 import { apiRequest, fileToImageDataUrl, triggerTextDownload } from '../utils/api';
+import { DEFAULT_SCHOOL_LOGO, resolveLogoUrl } from '../utils/assets';
 import { generateGasIndexHtml, generateGoogleAppsScriptCode } from '../utils/gasTemplate';
 import { validateGasUrl } from '../utils/letterLogic';
 
@@ -28,7 +29,7 @@ interface SchoolProfileViewProps {
   }) => void;
 }
 
-const DEFAULT_LOGO = '/src/assets/images/school_emblem_default_1796615794308.jpg';
+const DEFAULT_LOGO = DEFAULT_SCHOOL_LOGO;
 
 export function SchoolProfileView({
   school,
@@ -396,7 +397,7 @@ export function SchoolProfileView({
               <div className="flex items-center gap-4">
                 <div className="h-24 w-24 rounded-lg border border-slate-200 bg-slate-50 p-2 flex items-center justify-center shrink-0">
                   <img
-                    src={form.logoUrl || DEFAULT_LOGO}
+                    src={resolveLogoUrl(form.logoUrl)}
                     alt="Logo Sekolah"
                     referrerPolicy="no-referrer"
                     className="h-full w-full object-contain"

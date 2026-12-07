@@ -70,7 +70,7 @@ function ensureSheet(ss, name, headers) {
   }
   if (sheet.getLastRow() === 0) {
     sheet.appendRow(headers);
-    sheet.getRange(1, 1, 1, headers.length).setFontWeight('bold').setBackground('#0F294A').setFontColor('#FFFFFF');
+    sheet.getRange(1, 1, 1, headers.length).setFontWeight('bold').setBackground('#0F4C75').setFontColor('#FFFFFF');
     sheet.setFrozenRows(1);
   }
   return sheet;
@@ -248,13 +248,13 @@ export function generateGasIndexHtml(school: SchoolProfile): string {
   <title>${schoolName} — Portal Surat Izin Siswa</title>
   <style>
     body { font-family: system-ui, -apple-system, sans-serif; margin: 0; background: #f8fafc; color: #0f172a; }
-    header { background: #0f294a; color: #fff; padding: 16px 24px; display: flex; justify-content: space-between; align-items: center; }
+    header { background: #0F4C75; color: #fff; padding: 16px 24px; display: flex; justify-content: space-between; align-items: center; }
     main { max-width: 1080px; margin: 24px auto; padding: 0 16px; display: grid; gap: 20px; }
     .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 20px; }
     label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 4px; }
     input, select, textarea { width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 6px; margin-bottom: 12px; font-size: 14px; }
-    button { background: #0f294a; color: #fff; border: 0; border-radius: 6px; padding: 9px 14px; font-weight: 600; cursor: pointer; }
-    button.secondary { background: #fff; color: #0f294a; border: 1px solid #cbd5e1; }
+    button { background: #0F4C75; color: #fff; border: 0; border-radius: 6px; padding: 9px 14px; font-weight: 600; cursor: pointer; }
+    button.secondary { background: #fff; color: #0F4C75; border: 1px solid #cbd5e1; }
     table { width: 100%; border-collapse: collapse; font-size: 13px; }
     th, td { text-align: left; padding: 10px; border-bottom: 1px solid #e2e8f0; }
     .mono { font-family: ui-monospace, monospace; }

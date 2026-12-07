@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { PermitLetter, PrintPaperFormat, SchoolProfile } from '../types';
+import { resolveLogoUrl } from '../utils/assets';
 import { computeValidationCode, formatIndonesianDate, getPermitLabel } from '../utils/letterLogic';
 
 interface LetterDocumentProps {
@@ -75,7 +76,7 @@ export function LetterDocument({
               <>
                 {school.logoUrl && !logoError && (
                   <img
-                    src={school.logoUrl}
+                    src={resolveLogoUrl(school.logoUrl)}
                     alt={`Logo ${school.name}`}
                     referrerPolicy="no-referrer"
                     onError={() => setLogoError(true)}
@@ -217,7 +218,7 @@ export function LetterDocument({
               <div className="h-20 w-20 shrink-0 flex items-center justify-center">
                 {school.logoUrl && !logoError ? (
                   <img
-                    src={school.logoUrl}
+                    src={resolveLogoUrl(school.logoUrl)}
                     alt={`Logo ${school.name}`}
                     referrerPolicy="no-referrer"
                     onError={() => setLogoError(true)}

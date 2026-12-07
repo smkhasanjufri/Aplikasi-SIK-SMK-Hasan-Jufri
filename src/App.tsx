@@ -29,6 +29,7 @@ import type {
   UserAccount,
 } from './types';
 import { apiRequest, setAuthToken } from './utils/api';
+import { DEFAULT_SCHOOL_LOGO, resolveLogoUrl } from './utils/assets';
 
 const NAV_ITEMS: { id: NavSection; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -46,7 +47,7 @@ export default function App() {
     name: 'SMK Negeri 1 Nusantara',
     institutionHeader: 'PEMERINTAH PROVINSI · DINAS PENDIDIKAN',
     city: 'Jakarta Barat',
-    logoUrl: '/src/assets/images/school_emblem_default_1796615794308.jpg',
+    logoUrl: DEFAULT_SCHOOL_LOGO,
     needsSetup: true,
   });
 
@@ -61,7 +62,7 @@ export default function App() {
   const loadBootstrap = async () => {
     const data = await apiRequest<AppBootstrapData>('/api/bootstrap');
     setCurrentUser(data.user);
-    setSchool(data.school);
+    setSchool({ ...data.school, logoUrl: resolveLogoUrl(data.school.logoUrl) });
     setStudents(data.students);
     setLetters(data.letters);
     setUsers(data.users);
@@ -69,7 +70,7 @@ export default function App() {
       name: data.school.name,
       institutionHeader: data.school.institutionHeader,
       city: data.school.city,
-      logoUrl: data.school.logoUrl,
+      logoUrl: resolveLogoUrl(data.school.logoUrl),
       needsSetup: false,
     });
   };
@@ -79,7 +80,7 @@ export default function App() {
     const init = async () => {
       try {
         const pub = await apiRequest<PublicSchoolInfo>('/api/public/school');
-        if (active) setPublicSchool(pub);
+        if (active) setPublicSchool({ ...pub, logoUrl: resolveLogoUrl(pub.logoUrl) });
         if (pub.authenticated) {
           await loadBootstrap();
         }
@@ -116,7 +117,7 @@ export default function App() {
     setActiveNav('dashboard');
     try {
       const pub = await apiRequest<PublicSchoolInfo>('/api/public/school');
-      setPublicSchool(pub);
+      setPublicSchool({ ...pub, logoUrl: resolveLogoUrl(pub.logoUrl) });
     } catch {
       // Ignore
     }
@@ -160,7 +161,7 @@ export default function App() {
         <div className="h-16 px-5 border-b border-white/10 flex items-center gap-3">
           <div className="h-9 w-9 rounded-lg bg-white p-1 flex items-center justify-center shrink-0">
             <img
-              src={school.logoUrl}
+              src={resolveLogoUrl(school.logoUrl)}
               alt={`Logo ${school.name}`}
               referrerPolicy="no-referrer"
               className="h-full w-full object-contain"
