@@ -310,12 +310,22 @@ function saveDatabase(state: DatabaseState): void {
 let db: DatabaseState = loadDatabase();
 
 function hashPassword(password: string): string {
-  const salt = crypto.randomBytes(16).toString('hex');
-  const hash = crypto.scryptSync(password, salt, 64).toString('hex');
-  return `${salt}:${hash}`;
+  const salt = crypto.randomBytes(12).toString('hex');
+  const derived = crypto.pbkdf2Sync(password, salt, 100000, 32, 'sha256').toString('hex');
+  return `pbkdf2$${salt}$${derived}`;
 }
 
 function verifyPassword(password: string, storedHash: string): boolean {
+  if (!storedHash) return false;
+  if (storedHash.startsWith('pbkdf2$')) {
+    const parts = storedHash.split('$');
+    if (parts.length !== 3) return false;
+    const [, salt, expectedHex] = parts;
+    const derived = crypto.pbkdf2Sync(password, salt, 100000, 32, 'sha256');
+    const expected = Buffer.from(expectedHex, 'hex');
+    if (derived.length !== expected.length) return false;
+    return crypto.timingSafeEqual(derived, expected);
+  }
   const parts = storedHash.split(':');
   if (parts.length !== 2) return false;
   const [salt, keyHex] = parts;
@@ -349,8 +359,17 @@ function isSafeImageSource(value: unknown): value is string {
   const trimmed = value.trim();
   if (!trimmed) return true;
   if (trimmed === DEFAULT_LOGO) return true;
+  if (/^(\.\/|\/)?assets\/[a-zA-Z0-9_.-]+\.(jpg|jpeg|png|webp|svg)$/i.test(trimmed)) {
+    return true;
+  }
   if (/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)) {
     return trimmed.length <= 2_800_000;
+  }
+  if (
+    (trimmed.startsWith('https://') || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//i.test(trimmed)) &&
+    trimmed.length <= 2048
+  ) {
+    return true;
   }
   return false;
 }
@@ -1047,6 +1066,132 @@ async function startServer() {
     }
   });
 
+  // Snapshot Export / Restore for cross-browser backup
+  app.get('/api/snapshot/export', requireAuth, requireRole(['Admin', 'Tata Usaha']), (_req, res) => {
+    res.json({
+      v: 1,
+      school: db.school,
+      students: db.students,
+      letters: db.letters,
+      users: db.users,
+    });
+  });
+
+  app.post('/api/snapshot/restore', (req, res) => {
+    const authHeader = req.headers.authorization;
+    const cookies = parseCookies(req.headers.cookie);
+    const token =
+      authHeader && authHeader.startsWith('Bearer ')
+        ? authHeader.slice('Bearer '.length).trim()
+        : cookies[SESSION_COOKIE] || '';
+    const uid = token ? verifySessionToken(token) : null;
+    const authUser = uid ? db.users.find((u) => u.id === uid && u.active) : null;
+
+    if (db.users.length > 0 && (!authUser || (authUser.role !== 'Admin' && authUser.role !== 'Tata Usaha'))) {
+      res.status(403).json({ error: 'Hanya Admin atau Tata Usaha yang dapat memulihkan cadangan data.' });
+      return;
+    }
+
+    const body = (req.body ?? {}) as {
+      school?: Partial<SchoolProfile>;
+      students?: Partial<Student>[];
+      letters?: Partial<PermitLetter>[];
+      users?: Array<Partial<StoredUser>>;
+    };
+    if (!body.school || !Array.isArray(body.students) || !Array.isArray(body.letters)) {
+      res.status(400).json({ error: 'Format berkas cadangan data tidak valid.' });
+      return;
+    }
+
+    const s = body.school;
+    if (s.name) db.school.name = String(s.name).trim();
+    if (s.institutionHeader !== undefined) db.school.institutionHeader = String(s.institutionHeader).trim();
+    if (s.npsn !== undefined) db.school.npsn = String(s.npsn).trim();
+    if (s.address !== undefined) db.school.address = String(s.address).trim();
+    if (s.city !== undefined) db.school.city = String(s.city).trim();
+    if (s.phone !== undefined) db.school.phone = String(s.phone).trim();
+    if (s.email !== undefined) db.school.email = String(s.email).trim();
+    if (s.website !== undefined) db.school.website = String(s.website).trim();
+    if (s.headmasterName !== undefined) db.school.headmasterName = String(s.headmasterName).trim();
+    if (s.headmasterNip !== undefined) db.school.headmasterNip = String(s.headmasterNip).trim();
+    if (s.letterUnitCode !== undefined) db.school.letterUnitCode = String(s.letterUnitCode).trim();
+    if (s.logoUrl && isSafeImageSource(s.logoUrl)) db.school.logoUrl = String(s.logoUrl);
+    if (s.kopSuratUrl !== undefined && isSafeImageSource(s.kopSuratUrl)) db.school.kopSuratUrl = String(s.kopSuratUrl);
+    if (typeof s.gasWebAppUrl === 'string' && validateGasUrl(s.gasWebAppUrl).valid) {
+      db.school.gasWebAppUrl = s.gasWebAppUrl.trim();
+    }
+
+    db.students = body.students
+      .filter((st) => st.name && st.className)
+      .map((st) => ({
+        id: String(st.id || `stu-${crypto.randomUUID().slice(0, 8)}`),
+        nisn: String(st.nisn || st.nis || '-'),
+        nis: String(st.nis || st.nisn || '-'),
+        name: String(st.name),
+        className: String(st.className),
+        major: String(st.major || 'Umum'),
+        parentName: String(st.parentName || '-'),
+        parentPhone: String(st.parentPhone || '-'),
+        address: String(st.address || '-'),
+        active: st.active !== false,
+      }));
+
+    const validTypes: PermitType[] = ['SIK', 'Sakit', 'Izin Keluarga', 'Dispensasi'];
+    const validStatuses: PermitStatus[] = ['Menunggu', 'Disetujui', 'Ditolak'];
+    db.letters = body.letters
+      .filter((l) => l.letterNumber && l.studentName)
+      .map((l, idx) => ({
+        id: String(l.id || `let-${crypto.randomUUID().slice(0, 8)}`),
+        letterNumber: String(l.letterNumber),
+        sequenceNumber: Number(l.sequenceNumber) || idx + 1,
+        studentId: String(l.studentId || ''),
+        studentName: String(l.studentName),
+        studentNisn: String(l.studentNisn || '-'),
+        studentClass: String(l.studentClass || '-'),
+        permitType: validTypes.includes(l.permitType as PermitType)
+          ? (l.permitType as PermitType)
+          : 'SIK',
+        date: String(l.date || new Date().toISOString().slice(0, 10)).slice(0, 10),
+        startTime: String(l.startTime || '09:00'),
+        endTime: String(l.endTime || 'Selesai'),
+        reason: String(l.reason || '-'),
+        escortName: String(l.escortName || '-'),
+        escortRelation: String(l.escortRelation || 'Wali Murid'),
+        status: validStatuses.includes(l.status as PermitStatus)
+          ? (l.status as PermitStatus)
+          : 'Menunggu',
+        createdBy: String(l.createdBy || 'Cadangan'),
+        createdAt: String(l.createdAt || new Date().toISOString()),
+        approvedBy: l.approvedBy ? String(l.approvedBy) : undefined,
+        approvedAt: l.approvedAt ? String(l.approvedAt) : undefined,
+        rejectionNote: l.rejectionNote ? String(l.rejectionNote) : undefined,
+      }));
+
+    if (Array.isArray(body.users) && body.users.length > 0) {
+      const validRoles: UserRole[] = ['Admin', 'Kepala Sekolah', 'Guru Piket', 'Tata Usaha'];
+      db.users = body.users
+        .filter((u) => u.username && u.name && u.passwordHash)
+        .map((u) => ({
+          id: String(u.id || `usr-${crypto.randomUUID().slice(0, 8)}`),
+          name: String(u.name),
+          username: String(u.username).toLowerCase(),
+          role: validRoles.includes(u.role as UserRole) ? (u.role as UserRole) : 'Guru Piket',
+          active: u.active !== false,
+          createdAt: String(u.createdAt || new Date().toISOString()),
+          passwordHash: String(u.passwordHash),
+        }));
+    }
+
+    saveDatabase(db);
+    res.json({
+      ok: true,
+      school: db.school,
+      students: db.students,
+      letters: db.letters,
+      users: db.users.map(sanitizeUser),
+    });
+  });
+
   app.post('/api/gas/sync', requireAuth, requireRole(['Admin', 'Tata Usaha']), async (_req, res) => {
     const gasUrl = db.school.gasWebAppUrl?.trim();
     if (!gasUrl) {
@@ -1068,7 +1213,7 @@ async function startServer() {
           school: db.school,
           students: db.students,
           letters: db.letters,
-          users: db.users.map(sanitizeUser),
+          users: db.users,
         }),
       });
       const text = await response.text();
@@ -1084,7 +1229,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/gas/pull', requireAuth, requireRole(['Admin', 'Tata Usaha']), async (_req, res) => {
+  app.post('/api/gas/pull', requireAuth, async (_req, res) => {
     const gasUrl = db.school.gasWebAppUrl?.trim();
     if (!gasUrl) {
       res.status(400).json({ error: 'URL Google Apps Script Web App belum diatur di Profil Sekolah.' });
@@ -1105,6 +1250,7 @@ async function startServer() {
         students?: Partial<Student>[];
         letters?: Partial<PermitLetter>[];
         school?: Partial<SchoolProfile>;
+        users?: Array<Partial<StoredUser>>;
       } | null;
 
       if (!response.ok || !payload?.ok) {
@@ -1162,16 +1308,45 @@ async function startServer() {
           }));
       }
 
+      if (Array.isArray(payload.users) && payload.users.length > 0) {
+        const validRoles: UserRole[] = ['Admin', 'Kepala Sekolah', 'Guru Piket', 'Tata Usaha'];
+        const imported = payload.users
+          .filter((u) => u.username && u.name)
+          .map((u) => ({
+            id: String(u.id || `usr-${crypto.randomUUID().slice(0, 8)}`),
+            name: String(u.name),
+            username: String(u.username).toLowerCase(),
+            role: validRoles.includes(u.role as UserRole) ? (u.role as UserRole) : 'Guru Piket',
+            active: u.active !== false && String(u.active).toLowerCase() !== 'false',
+            createdAt: String(u.createdAt || new Date().toISOString()),
+            passwordHash: String(u.passwordHash || ''),
+          }));
+        if (imported.length > 0) {
+          db.users = imported.map((u) => {
+            if (!u.passwordHash) {
+              const prev = db.users.find((pu) => pu.username.toLowerCase() === u.username.toLowerCase());
+              if (prev) return { ...u, passwordHash: prev.passwordHash };
+            }
+            return u;
+          });
+        }
+      }
+
       if (payload.school && typeof payload.school === 'object') {
         const s = payload.school;
         if (s.name) db.school.name = String(s.name).trim();
-        if (s.institutionHeader) db.school.institutionHeader = String(s.institutionHeader).trim();
-        if (s.npsn) db.school.npsn = String(s.npsn).trim();
-        if (s.address) db.school.address = String(s.address).trim();
-        if (s.city) db.school.city = String(s.city).trim();
-        if (s.headmasterName) db.school.headmasterName = String(s.headmasterName).trim();
-        if (s.headmasterNip) db.school.headmasterNip = String(s.headmasterNip).trim();
-        if (s.letterUnitCode) db.school.letterUnitCode = String(s.letterUnitCode).trim();
+        if (s.institutionHeader !== undefined) db.school.institutionHeader = String(s.institutionHeader).trim();
+        if (s.npsn !== undefined) db.school.npsn = String(s.npsn).trim();
+        if (s.address !== undefined) db.school.address = String(s.address).trim();
+        if (s.city !== undefined) db.school.city = String(s.city).trim();
+        if (s.phone !== undefined) db.school.phone = String(s.phone).trim();
+        if (s.email !== undefined) db.school.email = String(s.email).trim();
+        if (s.website !== undefined) db.school.website = String(s.website).trim();
+        if (s.headmasterName !== undefined) db.school.headmasterName = String(s.headmasterName).trim();
+        if (s.headmasterNip !== undefined) db.school.headmasterNip = String(s.headmasterNip).trim();
+        if (s.letterUnitCode !== undefined) db.school.letterUnitCode = String(s.letterUnitCode).trim();
+        if (s.logoUrl && isSafeImageSource(s.logoUrl)) db.school.logoUrl = String(s.logoUrl);
+        if (s.kopSuratUrl !== undefined && isSafeImageSource(s.kopSuratUrl)) db.school.kopSuratUrl = String(s.kopSuratUrl);
       }
 
       saveDatabase(db);
@@ -1180,6 +1355,7 @@ async function startServer() {
         school: db.school,
         students: db.students,
         letters: db.letters,
+        users: db.users.map(sanitizeUser),
       });
     } catch (err) {
       res.status(502).json({

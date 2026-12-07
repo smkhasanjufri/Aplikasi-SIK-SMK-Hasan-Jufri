@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   Building2,
+  Check,
   CheckSquare,
   FilePlus2,
   FileText,
@@ -8,6 +9,8 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  RefreshCw,
+  Share2,
   UserCog,
   X,
 } from 'lucide-react';
@@ -30,6 +33,12 @@ import type {
 } from './types';
 import { apiRequest, setAuthToken } from './utils/api';
 import { DEFAULT_SCHOOL_LOGO, resolveLogoUrl } from './utils/assets';
+import {
+  encodeSnapshotToUrl,
+  extractSnapshotFromLocation,
+  syncGasUrlInAddressBar,
+  type ShareableSnapshotPayload,
+} from './utils/shareSync';
 
 const NAV_ITEMS: { id: NavSection; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -58,11 +67,14 @@ export default function App() {
   const [users, setUsers] = useState<UserAccount[]>([]);
   const [activeNav, setActiveNav] = useState<NavSection>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [copiedShareLink, setCopiedShareLink] = useState(false);
+  const [syncingFromSheet, setSyncingFromSheet] = useState(false);
 
   const loadBootstrap = async () => {
     const data = await apiRequest<AppBootstrapData>('/api/bootstrap');
+    const resolvedSchool = { ...data.school, logoUrl: resolveLogoUrl(data.school.logoUrl) };
     setCurrentUser(data.user);
-    setSchool({ ...data.school, logoUrl: resolveLogoUrl(data.school.logoUrl) });
+    setSchool(resolvedSchool);
     setStudents(data.students);
     setLetters(data.letters);
     setUsers(data.users);
@@ -70,15 +82,28 @@ export default function App() {
       name: data.school.name,
       institutionHeader: data.school.institutionHeader,
       city: data.school.city,
-      logoUrl: resolveLogoUrl(data.school.logoUrl),
+      logoUrl: resolvedSchool.logoUrl,
       needsSetup: false,
     });
+    syncGasUrlInAddressBar(data.school.gasWebAppUrl);
   };
 
   useEffect(() => {
     let active = true;
     const init = async () => {
       try {
+        try {
+          const snapshot = await extractSnapshotFromLocation();
+          if (snapshot) {
+            await apiRequest('/api/snapshot/restore', {
+              method: 'POST',
+              body: snapshot,
+            });
+          }
+        } catch {
+          // Ignore malformed or unauthorized snapshot hash
+        }
+
         const pub = await apiRequest<PublicSchoolInfo>('/api/public/school');
         if (active) setPublicSchool({ ...pub, logoUrl: resolveLogoUrl(pub.logoUrl) });
         if (pub.authenticated) {
@@ -120,6 +145,75 @@ export default function App() {
       setPublicSchool({ ...pub, logoUrl: resolveLogoUrl(pub.logoUrl) });
     } catch {
       // Ignore
+    }
+  };
+
+  const handleQuickPull = async () => {
+    if (!school?.gasWebAppUrl || syncingFromSheet) return;
+    setSyncingFromSheet(true);
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        school: SchoolProfile;
+        students: Student[];
+        letters: PermitLetter[];
+        users?: UserAccount[];
+      }>('/api/gas/pull', { method: 'POST' });
+      const resolvedSchool = { ...res.school, logoUrl: resolveLogoUrl(res.school.logoUrl) };
+      setSchool(resolvedSchool);
+      setStudents(res.students);
+      setLetters(res.letters);
+      if (Array.isArray(res.users)) setUsers(res.users);
+      setPublicSchool((prev) => ({
+        ...prev,
+        name: resolvedSchool.name,
+        institutionHeader: resolvedSchool.institutionHeader,
+        city: resolvedSchool.city,
+        logoUrl: resolvedSchool.logoUrl,
+      }));
+      syncGasUrlInAddressBar(resolvedSchool.gasWebAppUrl);
+    } catch {
+      // Detailed feedback available in Profil Sekolah -> GAS tab
+    } finally {
+      setSyncingFromSheet(false);
+    }
+  };
+
+  const handleCopyShareLink = async () => {
+    try {
+      let shareUrl = window.location.href;
+      if (school?.gasWebAppUrl) {
+        syncGasUrlInAddressBar(school.gasWebAppUrl);
+        shareUrl = window.location.href;
+      } else {
+        const snapshot = await apiRequest<ShareableSnapshotPayload>('/api/snapshot/export');
+        shareUrl = await encodeSnapshotToUrl(snapshot);
+      }
+      let copied = false;
+      if (navigator.clipboard?.writeText) {
+        try {
+          await navigator.clipboard.writeText(shareUrl);
+          copied = true;
+        } catch {
+          copied = false;
+        }
+      }
+      if (!copied) {
+        const el = document.createElement('textarea');
+        el.value = shareUrl;
+        el.style.position = 'fixed';
+        el.style.opacity = '0';
+        document.body.appendChild(el);
+        el.select();
+        copied = document.execCommand('copy');
+        document.body.removeChild(el);
+      }
+      if (copied) {
+        setCopiedShareLink(true);
+        setTimeout(() => setCopiedShareLink(false), 2500);
+      }
+    } catch {
+      // Ignore copy failure
     }
   };
 
@@ -299,7 +393,44 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
+            {school.gasWebAppUrl && (
+              <button
+                type="button"
+                onClick={handleQuickPull}
+                disabled={syncingFromSheet}
+                title="Tarik data terbaru dari Google Sheet"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-60 px-3 py-2 text-xs font-semibold text-slate-700 shadow-2xs transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${syncingFromSheet ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+                {syncingFromSheet ? 'Menyinkron...' : 'Sinkron'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleCopyShareLink}
+              title={
+                school.gasWebAppUrl
+                  ? 'Salin tautan live dengan koneksi Google Sheet'
+                  : 'Salin tautan dengan salinan data sekolah & surat untuk dibuka di browser lain'
+              }
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 shadow-2xs transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {copiedShareLink ? (
+                <>
+                  <Check className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+                  Tersalin
+                </>
+              ) : (
+                <>
+                  <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  Salin Link
+                </>
+              )}
+            </button>
             {activeNav !== 'create-letter' && (
               <button
                 type="button"
@@ -376,26 +507,36 @@ export default function App() {
               school={school}
               userRole={currentUser.role}
               onSchoolUpdated={(updated) => {
-                setSchool(updated);
+                const resolved = { ...updated, logoUrl: resolveLogoUrl(updated.logoUrl) };
+                setSchool(resolved);
                 setPublicSchool((prev) => ({
                   ...prev,
-                  name: updated.name,
-                  institutionHeader: updated.institutionHeader,
-                  city: updated.city,
-                  logoUrl: updated.logoUrl,
+                  name: resolved.name,
+                  institutionHeader: resolved.institutionHeader,
+                  city: resolved.city,
+                  logoUrl: resolved.logoUrl,
                 }));
+                syncGasUrlInAddressBar(resolved.gasWebAppUrl);
               }}
               onPulledData={(pulled) => {
-                setSchool(pulled.school);
+                const resolved = {
+                  ...pulled.school,
+                  logoUrl: resolveLogoUrl(pulled.school.logoUrl),
+                };
+                setSchool(resolved);
                 setStudents(pulled.students);
                 setLetters(pulled.letters);
+                if (Array.isArray(pulled.users)) {
+                  setUsers(pulled.users);
+                }
                 setPublicSchool((prev) => ({
                   ...prev,
-                  name: pulled.school.name,
-                  institutionHeader: pulled.school.institutionHeader,
-                  city: pulled.school.city,
-                  logoUrl: pulled.school.logoUrl,
+                  name: resolved.name,
+                  institutionHeader: resolved.institutionHeader,
+                  city: resolved.city,
+                  logoUrl: resolved.logoUrl,
                 }));
+                syncGasUrlInAddressBar(resolved.gasWebAppUrl);
               }}
             />
           )}

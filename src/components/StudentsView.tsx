@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState, type FormEvent } from 'react';
-import { Download, FileSpreadsheet, Pencil, Plus, Search, Trash2, Upload, X } from 'lucide-react';
+import { Download, FileSpreadsheet, Filter, Pencil, Plus, Search, Trash2, Upload, X } from 'lucide-react';
 import { readSheet } from 'read-excel-file/browser';
 import type { Student } from '../types';
 import { apiRequest, triggerTextDownload } from '../utils/api';
@@ -9,6 +9,7 @@ import {
   mapRowsToStudents,
   parseCsvText,
 } from '../utils/csvLogic';
+import { extractClassOptions, filterStudents, suggestMajorForClass } from '../utils/studentLogic';
 
 interface StudentsViewProps {
   students: Student[];
@@ -27,8 +28,10 @@ export function StudentsView({
 }: StudentsViewProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [search, setSearch] = useState('');
+  const [classFilter, setClassFilter] = useState('ALL');
   const [showAddForm, setShowAddForm] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [customClassMode, setCustomClassMode] = useState(false);
 
   const [nisn, setNisn] = useState('');
   const [nis, setNis] = useState('');
@@ -49,18 +52,17 @@ export function StudentsView({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return students;
-    return students.filter(
-      (s) =>
-        s.name.toLowerCase().includes(q) ||
-        s.nisn.toLowerCase().includes(q) ||
-        s.nis.toLowerCase().includes(q) ||
-        s.className.toLowerCase().includes(q) ||
-        s.major.toLowerCase().includes(q),
-    );
-  }, [students, search]);
+  const classOptions = useMemo(() => extractClassOptions(students), [students]);
+
+  const activeClassFilter = useMemo(() => {
+    if (classFilter === 'ALL') return 'ALL';
+    return classOptions.some((opt) => opt.className === classFilter) ? classFilter : 'ALL';
+  }, [classFilter, classOptions]);
+
+  const filtered = useMemo(
+    () => filterStudents(students, { search, classFilter: activeClassFilter }),
+    [students, search, activeClassFilter],
+  );
 
   const handleDownloadTemplate = () => {
     triggerTextDownload('templat_data_siswa.csv', generateStudentCsvTemplate());
@@ -121,6 +123,7 @@ export function StudentsView({
 
   const resetStudentForm = () => {
     setEditingId(null);
+    setCustomClassMode(classOptions.length === 0);
     setNisn('');
     setNis('');
     setName('');
@@ -131,12 +134,31 @@ export function StudentsView({
     setAddress('');
   };
 
+  const handleOpenAddForm = () => {
+    if (showAddForm && !editingId) {
+      resetStudentForm();
+      setShowAddForm(false);
+      return;
+    }
+    resetStudentForm();
+    if (activeClassFilter !== 'ALL') {
+      setCustomClassMode(false);
+      setClassName(activeClassFilter);
+      const suggested = suggestMajorForClass(students, activeClassFilter);
+      if (suggested) setMajor(suggested);
+    }
+    setShowAddForm(true);
+    setErrorMsg(null);
+    setStatusMessage(null);
+  };
+
   const handleStartEdit = (stu: Student) => {
     setEditingId(stu.id);
     setNisn(stu.nisn);
     setNis(stu.nis);
     setName(stu.name);
     setClassName(stu.className);
+    setCustomClassMode(!classOptions.some((opt) => opt.className === stu.className));
     setMajor(stu.major);
     setParentName(stu.parentName === '-' ? '' : stu.parentName);
     setParentPhone(stu.parentPhone === '-' ? '' : stu.parentPhone);
@@ -149,21 +171,32 @@ export function StudentsView({
   const handleSaveStudent = async (e: FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+    const cleanClass = className.trim();
+    if (!cleanClass) {
+      setErrorMsg('Pilih kelas atau ketik nama kelas baru terlebih dahulu.');
+      return;
+    }
     setSubmitting(true);
     try {
       if (editingId) {
         const res = await apiRequest<{ student: Student }>(`/api/students/${editingId}`, {
           method: 'PUT',
-          body: { nisn, nis, name, className, major, parentName, parentPhone, address },
+          body: { nisn, nis, name, className: cleanClass, major, parentName, parentPhone, address },
         });
         onStudentUpdated(res.student);
+        if (activeClassFilter !== 'ALL' && activeClassFilter !== res.student.className) {
+          setClassFilter(res.student.className);
+        }
         setStatusMessage(`Data siswa "${res.student.name}" berhasil diperbarui.`);
       } else {
         const res = await apiRequest<{ student: Student }>('/api/students', {
           method: 'POST',
-          body: { nisn, nis, name, className, major, parentName, parentPhone, address },
+          body: { nisn, nis, name, className: cleanClass, major, parentName, parentPhone, address },
         });
         onStudentAdded(res.student);
+        if (activeClassFilter !== 'ALL' && activeClassFilter !== res.student.className) {
+          setClassFilter(res.student.className);
+        }
         setStatusMessage(`Siswa "${res.student.name}" berhasil ditambahkan.`);
       }
       resetStudentForm();
@@ -238,14 +271,7 @@ export function StudentsView({
 
           <button
             type="button"
-            onClick={() => {
-              if (showAddForm && editingId) {
-                resetStudentForm();
-              } else {
-                resetStudentForm();
-                setShowAddForm((prev) => !prev);
-              }
-            }}
+            onClick={handleOpenAddForm}
             className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F4C75] hover:bg-[#16608F] px-3.5 py-2 text-xs font-semibold text-white shadow-xs whitespace-nowrap cursor-pointer"
           >
             <Plus className="h-3.5 w-3.5" aria-hidden="true" />
@@ -409,17 +435,50 @@ export function StudentsView({
               />
             </div>
             <div>
-              <label htmlFor="stu-class" className="block text-xs font-medium text-slate-700 mb-1">
+              <label
+                htmlFor={customClassMode ? 'stu-class' : 'stu-class-select'}
+                className="block text-xs font-medium text-slate-700 mb-1"
+              >
                 Kelas *
               </label>
-              <input
-                id="stu-class"
-                required
-                value={className}
-                onChange={(e) => setClassName(e.target.value)}
-                placeholder="XI RPL 1"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-              />
+              <select
+                id="stu-class-select"
+                aria-label="Pilih kelas siswa"
+                value={customClassMode ? '__custom__' : className}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === '__custom__') {
+                    setCustomClassMode(true);
+                    setClassName('');
+                  } else {
+                    setCustomClassMode(false);
+                    setClassName(val);
+                    const suggested = suggestMajorForClass(students, val);
+                    if (suggested && (!major.trim() || major === suggestMajorForClass(students, className))) {
+                      setMajor(suggested);
+                    }
+                  }
+                }}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
+              >
+                <option value="">-- Pilih Kelas --</option>
+                {classOptions.map((opt) => (
+                  <option key={opt.className} value={opt.className}>
+                    {opt.className}
+                  </option>
+                ))}
+                <option value="__custom__">+ Tambah Kelas Baru...</option>
+              </select>
+              {customClassMode && (
+                <input
+                  id="stu-class"
+                  required
+                  value={className}
+                  onChange={(e) => setClassName(e.target.value)}
+                  placeholder="Ketik kelas baru, misal: X RPL 1"
+                  className="mt-2 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              )}
             </div>
             <div>
               <label htmlFor="stu-major" className="block text-xs font-medium text-slate-700 mb-1">
@@ -482,24 +541,78 @@ export function StudentsView({
         </form>
       )}
 
-      {/* Search Bar */}
-      <div className="relative max-w-md">
-        <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
-        <input
-          type="text"
-          aria-label="Cari data siswa"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Cari nama siswa, NISN, kelas, atau jurusan..."
-          className="w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 py-2 text-sm text-slate-900 focus:border-[#0F4C75] focus:outline-none"
-        />
+      {/* Search & Class Filter Bar */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex flex-col sm:flex-row sm:items-center gap-3 flex-1">
+          <div className="relative flex-1 max-w-md">
+            <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
+            <input
+              type="text"
+              aria-label="Cari data siswa"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Cari nama siswa, NISN, kelas, atau jurusan..."
+              className="w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 py-2 text-sm text-slate-900 focus:border-[#0F4C75] focus:outline-none"
+            />
+          </div>
+
+          <div className="relative sm:w-56 shrink-0">
+            <Filter className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
+            <select
+              id="filter-class"
+              aria-label="Pilih Kelas"
+              value={activeClassFilter}
+              onChange={(e) => setClassFilter(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 py-2 text-sm font-medium text-slate-800 focus:border-[#0F4C75] focus:outline-none cursor-pointer"
+            >
+              <option value="ALL">Semua Kelas ({students.length})</option>
+              {classOptions.map((opt) => (
+                <option key={opt.className} value={opt.className}>
+                  {opt.className} ({opt.count})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {(activeClassFilter !== 'ALL' || search.trim() !== '') && (
+            <button
+              type="button"
+              onClick={() => {
+                setClassFilter('ALL');
+                setSearch('');
+              }}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 px-3 py-2 text-xs font-medium text-slate-700 whitespace-nowrap self-start sm:self-auto cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+              Reset Filter
+            </button>
+          )}
+        </div>
+
+        <p className="text-xs text-slate-500 font-mono tabular-nums whitespace-nowrap">
+          Menampilkan {filtered.length} dari {students.length} siswa
+        </p>
       </div>
 
       {/* Students Table */}
       <div className="rounded-xl border border-slate-200/90 bg-white overflow-hidden shadow-[0_1px_3px_rgba(15,23,42,0.04)]">
         {filtered.length === 0 ? (
-          <div className="p-10 text-center text-sm text-slate-600">
-            Tidak ada data siswa yang ditemukan.
+          <div className="p-10 text-center space-y-3">
+            <p className="text-sm text-slate-600">
+              Tidak ada data siswa yang sesuai dengan pilihan kelas atau kata kunci pencarian.
+            </p>
+            {(activeClassFilter !== 'ALL' || search.trim() !== '') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setClassFilter('ALL');
+                  setSearch('');
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                Tampilkan Semua Kelas
+              </button>
+            )}
           </div>
         ) : (
           <div className="overflow-x-auto">

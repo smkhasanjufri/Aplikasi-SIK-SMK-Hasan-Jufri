@@ -11,10 +11,11 @@ import {
   RotateCcw,
   Save,
   Trash2,
+  Upload,
 } from 'lucide-react';
-import type { PermitLetter, SchoolProfile, Student, UserRole } from '../types';
+import type { PermitLetter, SchoolProfile, Student, UserAccount, UserRole } from '../types';
 import { apiRequest, fileToImageDataUrl, triggerTextDownload } from '../utils/api';
-import { DEFAULT_SCHOOL_LOGO, resolveLogoUrl } from '../utils/assets';
+import { DEFAULT_SCHOOL_LOGO, resolveLogoUrl, serializeLogoUrl } from '../utils/assets';
 import { generateGasIndexHtml, generateGoogleAppsScriptCode } from '../utils/gasTemplate';
 import { validateGasUrl } from '../utils/letterLogic';
 
@@ -26,6 +27,7 @@ interface SchoolProfileViewProps {
     school: SchoolProfile;
     students: Student[];
     letters: PermitLetter[];
+    users?: UserAccount[];
   }) => void;
 }
 
@@ -39,6 +41,7 @@ export function SchoolProfileView({
 }: SchoolProfileViewProps) {
   const logoInputRef = useRef<HTMLInputElement>(null);
   const kopInputRef = useRef<HTMLInputElement>(null);
+  const backupInputRef = useRef<HTMLInputElement>(null);
 
   const [form, setForm] = useState<SchoolProfile>(school);
   const [activeTab, setActiveTab] = useState<'identity' | 'gas'>('identity');
@@ -81,12 +84,14 @@ export function SchoolProfileView({
 
     setSaving(true);
     try {
+      const payload = { ...form, logoUrl: serializeLogoUrl(form.logoUrl) };
       const res = await apiRequest<{ school: SchoolProfile }>('/api/school', {
         method: 'PUT',
-        body: form,
+        body: payload,
       });
-      setForm(res.school);
-      onSchoolUpdated(res.school);
+      const resolved = { ...res.school, logoUrl: resolveLogoUrl(res.school.logoUrl) };
+      setForm(resolved);
+      onSchoolUpdated(resolved);
       setStatusMessage('Profil identitas sekolah & kop surat berhasil disimpan.');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal menyimpan profil sekolah.');
@@ -136,9 +141,15 @@ export function SchoolProfileView({
         school: SchoolProfile;
         students: Student[];
         letters: PermitLetter[];
+        users?: UserAccount[];
       }>('/api/gas/pull', { method: 'POST' });
       setForm(res.school);
-      onPulledData({ school: res.school, students: res.students, letters: res.letters });
+      onPulledData({
+        school: res.school,
+        students: res.students,
+        letters: res.letters,
+        users: res.users,
+      });
       setStatusMessage(
         `Berhasil menarik ${res.students.length} data siswa dan ${res.letters.length} surat dari Google Sheet.`,
       );
@@ -146,6 +157,55 @@ export function SchoolProfileView({
       setErrorMsg(err instanceof Error ? err.message : 'Gagal menarik data dari Google Sheet.');
     } finally {
       setPulling(false);
+    }
+  };
+
+  const handleExportBackup = async () => {
+    setErrorMsg(null);
+    setStatusMessage(null);
+    try {
+      const snapshot = await apiRequest<Record<string, unknown>>('/api/snapshot/export');
+      const dateStr = new Date().toISOString().slice(0, 10);
+      triggerTextDownload(
+        `cadangan-sik-sekolah-${dateStr}.json`,
+        JSON.stringify(snapshot, null, 2),
+        'application/json;charset=utf-8;',
+      );
+      setStatusMessage('Berkas cadangan data (.json) berhasil diunduh untuk dipindah ke browser lain.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal mengekspor cadangan data.');
+    }
+  };
+
+  const handleImportBackup = async (file: File | undefined) => {
+    if (!file) return;
+    setErrorMsg(null);
+    setStatusMessage(null);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as unknown;
+      const res = await apiRequest<{
+        ok: boolean;
+        school: SchoolProfile;
+        students: Student[];
+        letters: PermitLetter[];
+        users?: UserAccount[];
+      }>('/api/snapshot/restore', {
+        method: 'POST',
+        body: parsed,
+      });
+      setForm(res.school);
+      onPulledData({
+        school: res.school,
+        students: res.students,
+        letters: res.letters,
+        users: res.users,
+      });
+      setStatusMessage(
+        `Cadangan dipulihkan: ${res.students.length} siswa dan ${res.letters.length} surat izin aktif di browser ini.`,
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal mengimpor berkas cadangan (.json).');
     }
   };
 
@@ -574,9 +634,48 @@ export function SchoolProfileView({
                 <li>Tempel <code className="font-mono">Code.gs</code> (dan opsional <code className="font-mono">Index.html</code> untuk web standalone di Apps Script).</li>
                 <li>Jalankan fungsi <code className="font-mono">setupDatabase</code> sekali untuk membuat tab <em>Users, Siswa, SuratIzin, ProfilSekolah</em>.</li>
                 <li>Pilih <strong>Terapkan &rarr; Deployment Baru &rarr; Aplikasi Web</strong> (Akses: <em>Siapa saja</em>).</li>
-                <li>Tempel URL <code className="font-mono">/exec</code> di atas, klik <strong>Simpan URL</strong>, lalu uji dengan <strong>Uji Koneksi</strong> atau <strong>Kirim ke Sheet</strong>.</li>
+                <li>Tempel URL <code className="font-mono">/exec</code> di atas, klik <strong>Simpan URL</strong> (otomatis menyinkronkan perubahan ke Sheet &amp; menambahkan <code className="font-mono">?gas=...</code> di tautan).</li>
               </ol>
             </div>
+
+            {canEdit && (
+              <div className="border-t border-slate-200 pt-4 space-y-3">
+                <div>
+                  <p className="text-xs font-semibold text-slate-800">Cadangan Data Lintas Browser (.json)</p>
+                  <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
+                    Jika belum memakai Google Sheet, ekspor cadangan penuh (termasuk logo, kop surat, user, siswa, dan surat) atau pakai tombol <strong>Salin Link</strong> di bagian atas.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleExportBackup}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 cursor-pointer"
+                  >
+                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                    Ekspor Cadangan (.json)
+                  </button>
+                  <input
+                    ref={backupInputRef}
+                    type="file"
+                    accept="application/json,.json"
+                    className="hidden"
+                    onChange={(e) => {
+                      handleImportBackup(e.target.files?.[0]);
+                      e.target.value = '';
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => backupInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 cursor-pointer"
+                  >
+                    <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                    Impor Cadangan (.json)
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="lg:col-span-7 rounded-xl border border-slate-200 bg-white overflow-hidden">

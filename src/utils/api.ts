@@ -1,9 +1,23 @@
 import { handleLocalApiRequest } from './localBackend';
 
+export function shouldUseStandaloneBackend(hostname: string, envStandalone?: string): boolean {
+  if (envStandalone === 'true') return true;
+  const host = hostname.toLowerCase();
+  return (
+    host.endsWith('.vercel.app') ||
+    host === 'vercel.app' ||
+    host.endsWith('.github.io') ||
+    host === 'github.io' ||
+    host.endsWith('.netlify.app') ||
+    host.endsWith('.pages.dev')
+  );
+}
+
 let inMemoryToken: string | null = null;
-let useStandaloneBackend =
-  typeof window !== 'undefined' &&
-  (window.location.hostname.endsWith('.github.io') || window.location.hostname === 'github.io');
+let useStandaloneBackend = shouldUseStandaloneBackend(
+  typeof window !== 'undefined' ? window.location.hostname : '',
+  import.meta.env?.VITE_STANDALONE_MODE as string | undefined,
+);
 
 export function setAuthToken(token: string | null): void {
   inMemoryToken = token;

@@ -32,7 +32,7 @@ function setupDatabase() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
 
   ensureSheet(ss, SHEET_NAMES.USERS, [
-    'id', 'name', 'username', 'role', 'active', 'createdAt'
+    'id', 'name', 'username', 'role', 'active', 'createdAt', 'passwordHash'
   ]);
 
   ensureSheet(ss, SHEET_NAMES.SISWA, [
@@ -59,7 +59,7 @@ function setupDatabase() {
       ['headmasterNip', '${safeNip}'],
       ['letterUnitCode', '${safeUnit}']
     ];
-    profilSheet.getRange(2, 1, defaults.length, 2).setValues(defaults);
+    profilSheet.getRange(2, 1, defaults.length, 2).setNumberFormat('@').setValues(defaults);
   }
 }
 
@@ -72,6 +72,15 @@ function ensureSheet(ss, name, headers) {
     sheet.appendRow(headers);
     sheet.getRange(1, 1, 1, headers.length).setFontWeight('bold').setBackground('#0F4C75').setFontColor('#FFFFFF');
     sheet.setFrozenRows(1);
+  } else {
+    const existingHeaders = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+    headers.forEach((h) => {
+      if (existingHeaders.indexOf(h) === -1) {
+        const nextCol = sheet.getLastColumn() + 1;
+        sheet.getRange(1, nextCol).setValue(h).setFontWeight('bold').setBackground('#0F4C75').setFontColor('#FFFFFF');
+        existingHeaders.push(h);
+      }
+    });
   }
   return sheet;
 }
@@ -125,17 +134,32 @@ function doPost(e) {
           role: u.role,
           active: u.active,
           createdAt: u.createdAt,
+          passwordHash: u.passwordHash || '',
         }));
         overwriteSheetObjects(ss.getSheetByName(SHEET_NAMES.USERS), safeUsers);
       }
       if (body.school) {
         const profilSheet = ss.getSheetByName(SHEET_NAMES.PROFIL);
-        const entries = Object.entries(body.school).filter(([k]) => k !== 'logoUrl' && k !== 'kopSuratUrl');
+        const entries = [];
+        Object.entries(body.school).forEach(([k, v]) => {
+          const valStr = v === undefined || v === null ? '' : String(v);
+          if ((k === 'logoUrl' || k === 'kopSuratUrl') && valStr.length > 40000) {
+            const chunkSize = 40000;
+            const totalChunks = Math.ceil(valStr.length / chunkSize);
+            if (totalChunks <= 12) {
+              for (let i = 0; i < totalChunks; i++) {
+                entries.push(['__chunk_' + k + '_' + i, valStr.slice(i * chunkSize, (i + 1) * chunkSize)]);
+              }
+            }
+          } else {
+            entries.push([k, valStr]);
+          }
+        });
         if (profilSheet.getLastRow() > 1) {
           profilSheet.getRange(2, 1, profilSheet.getLastRow() - 1, 2).clearContent();
         }
         if (entries.length > 0) {
-          profilSheet.getRange(2, 1, entries.length, 2).setValues(entries);
+          profilSheet.getRange(2, 1, entries.length, 2).setNumberFormat('@').setValues(entries);
         }
       }
       return jsonResponse({ ok: true, syncedAt: new Date().toISOString() });
@@ -169,8 +193,9 @@ function gasSaveLetter(letter) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const sheet = ss.getSheetByName(SHEET_NAMES.SURAT);
   const headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
-  const row = headers.map((h) => letter[h] !== undefined ? letter[h] : '');
-  sheet.appendRow(row);
+  const row = headers.map((h) => letter[h] !== undefined ? String(letter[h]) : '');
+  const nextRow = sheet.getLastRow() + 1;
+  sheet.getRange(nextRow, 1, 1, headers.length).setNumberFormat('@').setValues([row]);
   return { ok: true, letter };
 }
 
@@ -201,9 +226,23 @@ function readSheetObjects(sheetName) {
   if (!sheet || sheet.getLastRow() < 2) return [];
   const data = sheet.getDataRange().getValues();
   const headers = data[0];
+  const tz = Session.getScriptTimeZone() || 'Asia/Jakarta';
   return data.slice(1).map((row) => {
     const obj = {};
-    headers.forEach((h, i) => { obj[h] = row[i]; });
+    headers.forEach((h, i) => {
+      const val = row[i];
+      if (val instanceof Date) {
+        if (h === 'date') {
+          obj[h] = Utilities.formatDate(val, tz, 'yyyy-MM-dd');
+        } else if (h === 'startTime' || h === 'endTime') {
+          obj[h] = Utilities.formatDate(val, tz, 'HH:mm');
+        } else {
+          obj[h] = val.toISOString();
+        }
+      } else {
+        obj[h] = val;
+      }
+    });
     return obj;
   });
 }
@@ -213,7 +252,21 @@ function readKeyValueSheet(sheetName) {
   if (!sheet || sheet.getLastRow() < 2) return {};
   const data = sheet.getRange(2, 1, sheet.getLastRow() - 1, 2).getValues();
   const obj = {};
-  data.forEach(([k, v]) => { if (k) obj[k] = v; });
+  const chunks = {};
+  data.forEach(([k, v]) => {
+    if (!k) return;
+    const keyStr = String(k);
+    const m = /^__chunk_(logoUrl|kopSuratUrl)_(\\d+)$/.exec(keyStr);
+    if (m) {
+      if (!chunks[m[1]]) chunks[m[1]] = [];
+      chunks[m[1]][Number(m[2])] = String(v || '');
+    } else {
+      obj[keyStr] = v;
+    }
+  });
+  Object.keys(chunks).forEach((field) => {
+    obj[field] = chunks[field].join('');
+  });
   return obj;
 }
 
@@ -223,8 +276,15 @@ function overwriteSheetObjects(sheet, items) {
     sheet.getRange(2, 1, sheet.getLastRow() - 1, headers.length).clearContent();
   }
   if (!items.length) return;
-  const rows = items.map((item) => headers.map((h) => item[h] ?? ''));
-  sheet.getRange(2, 1, rows.length, headers.length).setValues(rows);
+  const rows = items.map((item) => headers.map((h) => {
+    const v = item[h];
+    if (v === undefined || v === null) return '';
+    if (typeof v === 'boolean') return v;
+    return String(v);
+  }));
+  const range = sheet.getRange(2, 1, rows.length, headers.length);
+  range.setNumberFormat('@');
+  range.setValues(rows);
 }
 
 function jsonResponse(payload) {

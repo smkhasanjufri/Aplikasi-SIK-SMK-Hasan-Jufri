@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { AppBootstrapData, PermitLetter, PublicSchoolInfo, SchoolProfile, Student, UserAccount } from '../types';
-import { handleLocalApiRequest, type StorageLike } from './localBackend';
+import { shouldUseStandaloneBackend } from './api';
+import { handleLocalApiRequest, resetStandaloneSyncFlag, type StorageLike } from './localBackend';
+import { encodeSnapshotToUrl, type ShareableSnapshotPayload } from './shareSync';
 
 function createMockStorage(): StorageLike {
   const store = new Map<string, string>();
@@ -161,3 +163,164 @@ test('standalone fallback connects directly to Google Apps Script endpoints', as
   assert.equal(syncRes.ok, true);
   assert.equal(capturedPostHeaders?.['Content-Type'], 'text/plain;charset=utf-8');
 });
+
+test('cross-browser GAS auto-push & auto-pull preserves changes and credentials across browsers', async () => {
+  const gasCloudStore: {
+    school?: unknown;
+    students?: unknown;
+    letters?: unknown;
+    users?: unknown;
+  } = {};
+
+  const mockGasFetch: typeof fetch = async (input, init) => {
+    const urlStr = typeof input === 'string' ? input : input.toString();
+    if (init?.method === 'POST') {
+      const payload = JSON.parse(String(init.body ?? '{}')) as {
+        action?: string;
+        school?: unknown;
+        students?: unknown;
+        letters?: unknown;
+        users?: unknown;
+      };
+      if (payload.action === 'syncAll') {
+        gasCloudStore.school = payload.school;
+        gasCloudStore.students = payload.students;
+        gasCloudStore.letters = payload.letters;
+        gasCloudStore.users = payload.users;
+      }
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    const u = new URL(urlStr);
+    if (u.searchParams.get('action') === 'bootstrap') {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          school: gasCloudStore.school ?? {},
+          students: gasCloudStore.students ?? [],
+          letters: gasCloudStore.letters ?? [],
+          users: gasCloudStore.users ?? [],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    return new Response(JSON.stringify({ ok: false }), { status: 404 });
+  };
+
+  // Browser A: set up admin, connect GAS, rename school
+  const browserA = createMockStorage();
+  const gasUrl = 'https://script.google.com/macros/s/cross-browser-sync/exec';
+
+  await handleLocalApiRequest('/api/auth/claim-admin', {
+    method: 'POST',
+    body: { name: 'Admin A', username: 'admina', password: 'secret123' },
+    storage: browserA,
+    fetchFn: mockGasFetch,
+  });
+
+  await handleLocalApiRequest('/api/school', {
+    method: 'PUT',
+    body: { name: 'SMK Negeri Lintas Browser', city: 'Yogyakarta', gasWebAppUrl: gasUrl },
+    storage: browserA,
+    fetchFn: mockGasFetch,
+  });
+
+  // Verify auto-push saved Browser A changes to GAS cloud store
+  assert.ok(gasCloudStore.school);
+  assert.equal((gasCloudStore.school as SchoolProfile).name, 'SMK Negeri Lintas Browser');
+  assert.equal((gasCloudStore.users as Array<{ username: string }>).length, 1);
+
+  // Browser B: fresh storage with GAS URL pre-populated (like opening ?gas=... link)
+  const browserB = createMockStorage();
+  browserB.setItem(
+    'sik_sekolah_standalone_db_v1',
+    JSON.stringify({
+      users: [],
+      school: { gasWebAppUrl: gasUrl },
+      students: [],
+      letters: [],
+    }),
+  );
+  resetStandaloneSyncFlag();
+
+  const pubB = await handleLocalApiRequest<PublicSchoolInfo>('/api/public/school', {
+    storage: browserB,
+    fetchFn: mockGasFetch,
+  });
+  assert.equal(pubB.name, 'SMK Negeri Lintas Browser');
+  assert.equal(pubB.city, 'Yogyakarta');
+  assert.equal(pubB.needsSetup, false);
+
+  // Browser B can sign in using Browser A's synced user credentials
+  const loginB = await handleLocalApiRequest<{ user: UserAccount; token: string }>(
+    '/api/auth/login',
+    {
+      method: 'POST',
+      body: { username: 'admina', password: 'secret123' },
+      storage: browserB,
+      fetchFn: mockGasFetch,
+    },
+  );
+  assert.equal(loginB.user.username, 'admina');
+});
+
+test('snapshot export/restore and compressed #snapshot= URL work without Google Sheets', async () => {
+  const browserA = createMockStorage();
+  await handleLocalApiRequest('/api/auth/claim-admin', {
+    method: 'POST',
+    body: { name: 'Admin Lokal', username: 'adminlokal', password: 'password99' },
+    storage: browserA,
+  });
+  await handleLocalApiRequest('/api/school', {
+    method: 'PUT',
+    body: { name: 'SMA Harapan Bangsa', city: 'Surabaya' },
+    storage: browserA,
+  });
+
+  const snapshot = await handleLocalApiRequest<ShareableSnapshotPayload>('/api/snapshot/export', {
+    storage: browserA,
+  });
+  const shareUrl = await encodeSnapshotToUrl(snapshot);
+  assert.ok(shareUrl.includes('#snapshot='));
+
+  // Browser B receives snapshot JSON (or decoded from #snapshot=) before setup
+  const browserB = createMockStorage();
+  const restoreRes = await handleLocalApiRequest<{
+    ok: boolean;
+    school: SchoolProfile;
+    users: UserAccount[];
+  }>('/api/snapshot/restore', {
+    method: 'POST',
+    body: snapshot,
+    storage: browserB,
+  });
+
+  assert.equal(restoreRes.ok, true);
+  assert.equal(restoreRes.school.name, 'SMA Harapan Bangsa');
+  assert.equal(restoreRes.users[0].username, 'adminlokal');
+
+  const pubB = await handleLocalApiRequest<PublicSchoolInfo>('/api/public/school', {
+    storage: browserB,
+  });
+  assert.equal(pubB.needsSetup, false);
+  assert.equal(pubB.name, 'SMA Harapan Bangsa');
+
+  const loginB = await handleLocalApiRequest<{ user: UserAccount }>('/api/auth/login', {
+    method: 'POST',
+    body: { username: 'adminlokal', password: 'password99' },
+    storage: browserB,
+  });
+  assert.equal(loginB.user.username, 'adminlokal');
+});
+
+test('shouldUseStandaloneBackend detects Vercel, GitHub Pages, and VITE_STANDALONE_MODE cleanly', () => {
+  assert.equal(shouldUseStandaloneBackend('sik-sekolah.vercel.app'), true);
+  assert.equal(shouldUseStandaloneBackend('sekolahku.github.io'), true);
+  assert.equal(shouldUseStandaloneBackend('sik.sekolah.sch.id', 'true'), true);
+  assert.equal(shouldUseStandaloneBackend('localhost'), false);
+  assert.equal(shouldUseStandaloneBackend('ais-dev-example.run.app'), false);
+});
+
+

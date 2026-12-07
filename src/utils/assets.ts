@@ -10,3 +10,12 @@ export function resolveLogoUrl(url?: string | null): string {
   }
   return trimmed;
 }
+
+export function serializeLogoUrl(url?: string | null): string {
+  const trimmed = (url ?? '').trim();
+  if (!trimmed || trimmed === DEFAULT_SCHOOL_LOGO) {
+    return LEGACY_DEFAULT_LOGO_PATH;
+  }
+  return trimmed;
+}
+
