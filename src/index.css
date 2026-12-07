@@ -1,0 +1,62 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-serif-doc: "Source Serif 4", Georgia, "Times New Roman", serif;
+}
+
+@layer base {
+  body {
+    font-family: var(--font-sans);
+    color: #0f172a;
+    background-color: #f3f6fa;
+  }
+
+  h1, h2, h3, h4 {
+    font-family: var(--font-display);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media print {
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only-sheet {
+    box-shadow: none !important;
+    border: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+  }
+
+  .print-only-thermal-80 {
+    box-shadow: none !important;
+    border: none !important;
+    padding: 2mm !important;
+    margin: 0 auto !important;
+    width: 74mm !important;
+    max-width: 74mm !important;
+  }
+
+  .print-only-thermal-58 {
+    box-shadow: none !important;
+    border: none !important;
+    padding: 1.5mm !important;
+    margin: 0 auto !important;
+    width: 52mm !important;
+    max-width: 52mm !important;
+  }
+}

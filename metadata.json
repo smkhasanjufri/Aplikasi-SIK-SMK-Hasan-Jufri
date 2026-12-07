@@ -1,0 +1,6 @@
+{
+  "name": "SIK Sekolah — Sistem Surat Izin Siswa",
+  "description": "Aplikasi web manajemen surat izin siswa, persetujuan SIK, data siswa CSV/Excel, profil kop surat sekolah, dan integrasi Google Apps Script & Google Sheets.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
