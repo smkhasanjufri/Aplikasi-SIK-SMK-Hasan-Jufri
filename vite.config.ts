@@ -5,8 +5,21 @@ import path from 'path';
 import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
+  const isVercel = process.env.VERCEL === '1';
+  const isStandaloneBuild =
+    isVercel ||
+    process.env.GITHUB_ACTIONS === 'true' ||
+    process.env.VITE_STANDALONE_MODE === 'true';
+
   return {
-    base: './',
+    base: isVercel ? '/' : './',
+    ...(isStandaloneBuild
+      ? {
+          define: {
+            'import.meta.env.VITE_STANDALONE_MODE': JSON.stringify('true'),
+          },
+        }
+      : {}),
     plugins: [
       react(),
       tailwindcss(),
